@@ -62,6 +62,10 @@ const MASK_RESTORE_MS: u64 = 50;
 // 掩蔽抬起修饰键后、注入主键前的等待时间（毫秒）：给游戏留出处理「修饰键抬起」的时间，
 // 否则主键可能与抬起同批到达，游戏仍按组合键处理（如 Ctrl+Tab 无绑定 → 完全无反应）。
 const MASK_LIFT_SETTLE_MS: u64 = 8;
+// 「点按」保持时长（毫秒）：点按是注入按下后立即抬起，若两者紧挨着发出（0ms），
+// 游戏按帧轮询键盘状态时会完全漏掉这次按键（表现就是游戏里没反应）；
+// 保持一小段时间让游戏至少采样到一帧。
+const KEY_TAP_HOLD_MS: u64 = 50;
 
 // ---------------------------------------------------------------------
 // LookState —— 右摇杆原子状态（look 线程读取，主线程/手柄线程写入）
@@ -512,6 +516,10 @@ impl MapperState {
             // 这样长按时不会先误触发短按。切层动作在按下时已执行，跳过以免重复切层。
             if had_pending && !fired_long && !matches!(mapping.action.r#type, ActionType::SwitchLayer | ActionType::SwitchLayerAndKey) {
                 self.execute_press(button, &mapping.action, &mapping.sub_commands, layer_id, click_layer_only, mapping.suspend_wasd_auto_lock, injector, event_tx, look, wow_exe);
+                // 键盘点按：保持一小段时间再抬起，避免游戏按帧轮询漏掉瞬时按键
+                if mapping.action.r#type == ActionType::KeyboardKey {
+                    thread::sleep(Duration::from_millis(KEY_TAP_HOLD_MS));
+                }
             }
             // 精细移动：按「本次实际执行的动作」复位——长按触发时用长按动作类型，否则用主动作类型
             let acted = if fired_long { mapping.long_press.as_ref() } else { Some(&mapping.action) };
@@ -609,6 +617,10 @@ impl MapperState {
                 // 长按动作是「点按」语义（键盘键 / 鼠标单击）：到阈值立即注入并自动释放，
                 // 不按住保持到按钮松开，否则游戏里会一直处于按下状态
                 if matches!(p.action.r#type, ActionType::KeyboardKey | ActionType::MouseClick) {
+                    // 键盘点按保持一小段时间再抬起，避免游戏按帧轮询漏掉瞬时按键
+                    if p.action.r#type == ActionType::KeyboardKey {
+                        thread::sleep(Duration::from_millis(KEY_TAP_HOLD_MS));
+                    }
                     self.release_button_injection(button, injector);
                 }
             } // 结束 if let 分支

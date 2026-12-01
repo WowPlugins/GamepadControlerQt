@@ -311,36 +311,25 @@ fn ensure_numlock_on() {
 }
 
 /// 注入单个键盘事件（down=true 按下，false 松开）
-/// 使用 KEYEVENTF_SCANCODE（物理扫描码）模式：MSDN 规定该模式下 wVk 必须为 0。
+/// 使用虚拟键（VK）模式：WoW 等前台读 Raw Input 的游戏按 VK 匹配键位，
+/// 扫描码模式（KEYEVENTF_SCANCODE，wVk=0）注入的事件在 Raw Input 里 VKey 为空，
+/// 游戏收不到按键（表现就是手柄映射在游戏里完全没反应）。
 // 【Rust 语法】unsafe fn 表示「不安全的函数」：其内部可能进行 Rust 编译器无法证明安全的操作（此处调用
 // Windows FFI 注入函数 SendInput）。调用者必须在 unsafe { } 块中才能调用它（见 send_key_down 调用处）。
 unsafe fn inject_key(code: i32, down: bool) { // 函数体开始
-    let sc = android_key_code_to_windows_scan_code(code); // 【Rust 语法】let 声明不可变绑定：把 Android KeyCode 转为 Windows 扫描码
-    if sc == 0 { // 扫描码为 0 表示未知键
+    let vk = android_key_code_to_windows_vk(code); // Android KeyCode -> Windows 虚拟键码
+    if vk == 0 { // 虚拟键码为 0 表示未知键
         return; // 无法注入，直接返回
     } // 未知键分支结束
-    // 小键盘数字 0-9：改用 VK 模式注入（wVk = VK_NUMPAD0..9）
-    // 扫描码模式下系统会按当前 NumLock 状态把扫描码 0x47..0x52 解释成 Home/方向/End 等导航键，
-    // 游戏里就绑不到「数字小键盘 0-9」；用 VK 才能稳定送出小键盘数字
-    let numpad_vk = if (144..=153).contains(&code) {
-        Some(0x60u16 + (code - 144) as u16) // VK_NUMPAD0(0x60) 加偏移
-    } else {
-        None
-    };
-    let mut flags = if numpad_vk.is_some() {
-        if down {
-            ensure_numlock_on(); // 按下小键盘数字前确保 NumLock 开启，避免被解释成方向键
-        }
-        KEYBD_EVENT_FLAGS::default() // VK 模式（不带 SCANCODE 标志）
-    } else {
-        KEYEVENTF_SCANCODE // 其余键继续用扫描码模式
-    };
+    let sc = android_key_code_to_windows_scan_code(code); // 扫描码仅作补充（VK 模式下系统会忽略 wScan）
+    // 小键盘数字 0-9：NumLock 关闭时系统会把数字键解释成方向/Home/End 等导航键，按下前先确保开启
+    if (144..=153).contains(&code) && down {
+        ensure_numlock_on();
+    } // 小键盘数字按下分支结束
+    let mut flags = KEYBD_EVENT_FLAGS::default(); // VK 模式（不带 SCANCODE 标志）
     if !down { // 若是松开事件（down 为 false）
         flags |= KEYEVENTF_KEYUP; // 【Rust 语法】|= 是按位或赋值运算符：给标志追加 KEYUP（松开）位
     } // 松开标志分支结束
-    if is_extended_key(code) { // 若是扩展键
-        flags |= KEYEVENTF_EXTENDEDKEY; // 追加扩展键标志（对应键盘的 E0 前缀键）
-    } // 扩展标志分支结束
     // 【Rust 语法】结构体字面量：INPUT { 字段: 值, ... } 构造结构体实例；r#type 是原始标识符
     //（type 是 Rust 关键字，需用 r# 前缀转义为字段名）；windows crate 的 INPUT 是联合体（union），
     // 其 Anonymous 字段为 INPUT_0，内含键盘数据结构 ki: KEYBDINPUT。
@@ -348,9 +337,9 @@ unsafe fn inject_key(code: i32, down: bool) { // 函数体开始
         r#type: INPUT_KEYBOARD, // 事件类型：键盘输入
         Anonymous: INPUT_0 { // 联合体成员：键盘/鼠标数据区
             ki: KEYBDINPUT { // 键盘输入数据结构体
-                wVk: VIRTUAL_KEY(numpad_vk.unwrap_or(0)), // 小键盘数字给出明确 VK；其余键扫描码模式下必须为 0
-                wScan: sc, // 硬件扫描码（本实现使用扫描码而非虚拟键码）
-                dwFlags: flags, // 事件标志（扫描码模式/松开/扩展键）
+                wVk: VIRTUAL_KEY(vk), // 明确的虚拟键码（游戏按此识别键位）
+                wScan: sc, // 扫描码（VK 模式下由系统忽略，填入无害）
+                dwFlags: flags, // 事件标志（VK 模式/松开）
                 time: 0, // 时间戳（0 表示由系统自动填充）
                 dwExtraInfo: if pad_inject() { EXTRA_PAD_MAP } else { 0 }, // 来源标记（手柄映射 / 其他）
             }, // KEYBDINPUT 结构体结束
