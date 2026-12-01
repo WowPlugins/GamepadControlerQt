@@ -23,7 +23,7 @@ use crate::core::injector::InputInjector;
 // 【Rust 语法】use 花括号导入：从同一模块按需导入多个符号（android_key 键码常量、手柄按钮/摇杆/鼠标键枚举）。
 use crate::core::input_types::{android_key, ControllerButton, ControllerStick, MouseButton, TriggerId};
 // 【Rust 语法】use 花括号导入：导入映射引擎的动作类型枚举 ActionType 与按键映射结构体 KeyMapping。
-use crate::core::mapping_types::{ActionType, KeyMapping, MappedAction};
+use crate::core::mapping_types::{ActionType, KeyMapping, MappedAction, TriggerMode};
 // 【Rust 语法】use 导入语句：导入 UI 事件类型 UiEvent（用于向 UI 线程发通知）。
 use crate::core::UiEvent;
 // 【Rust 语法】use 导入语句：导入按 exe 定位窗口并投递键盘消息的辅助模块。
@@ -62,10 +62,10 @@ const MASK_RESTORE_MS: u64 = 50;
 // 掩蔽抬起修饰键后、注入主键前的等待时间（毫秒）：给游戏留出处理「修饰键抬起」的时间，
 // 否则主键可能与抬起同批到达，游戏仍按组合键处理（如 Ctrl+Tab 无绑定 → 完全无反应）。
 const MASK_LIFT_SETTLE_MS: u64 = 8;
-// 「点按」保持时长（毫秒）：点按是注入按下后立即抬起，若两者紧挨着发出（0ms），
-// 游戏按帧轮询键盘状态时会完全漏掉这次按键（表现就是游戏里没反应）；
-// 保持一小段时间让游戏至少采样到一帧。
-const KEY_TAP_HOLD_MS: u64 = 50;
+// 「点按」保持时长（毫秒）：点按是注入按下后保持一小段时间再抬起。
+// 游戏（如 WoW）按帧采样键盘状态驱动动作条，保持太短时只会亮一下图标、不真正施放。
+// 150ms 经实测可稳定触发（50ms 时偶发只高亮不施放）。
+const KEY_TAP_HOLD_MS: u64 = 150;
 
 // ---------------------------------------------------------------------
 // LookState —— 右摇杆原子状态（look 线程读取，主线程/手柄线程写入）
@@ -144,6 +144,8 @@ struct PendingLongPress {
     layer_id: String,          // 该映射所在的层（释放层内鼠标时使用）
     layer_only: bool,          // 长按「只切换层」开关（是否掩蔽已按住的修饰键）
     suspend_wasd_auto_lock: bool, // 长按动作为状态宏时：「临时禁用 WASD 自动锁定」开关
+    /// 长按按住模式：阈值到达后保持按下，直到手柄松开再释放（未配置长按动作的「长按按住」触发方式）
+    hold_until_release: bool,
 } // 结束 PendingLongPress 结构体
 
 /// 鼠标键是否为左/右键（需求6 只释放左右键锁存）
@@ -207,6 +209,8 @@ pub struct MapperState {
     pub pending_long_press: HashMap<TriggerId, PendingLongPress>,
     /// 已触发长按的触发源（松开时按长按动作释放）
     pub long_press_buttons: HashSet<TriggerId>,
+    /// 抬起触发方式下已按下、待松手时执行的触发源
+    pub pending_up_buttons: HashSet<TriggerId>,
     /// 缓存的 WoW 窗口句柄（0 = 无，isize 保证状态可跨线程）
     pub wow_hwnd: isize,
     /// 缓存窗口对应的 exe 路径
@@ -275,6 +279,7 @@ impl MapperState {
         }
         self.pending_long_press.clear(); // 清空待判定长按
         self.long_press_buttons.clear(); // 清空已触发长按记录
+        self.pending_up_buttons.clear(); // 清空抬起触发的待执行记录
         self.pending_mask_restore.clear(); // 清空掩蔽延迟按回队列
         self.pending_mask_restore.clear(); // 清空掩蔽延迟按回队列
         // 直发通道（PostMessage）按下的 WASD 不在注入器记录里，需单独抬起，避免游戏里卡键
@@ -507,14 +512,15 @@ impl MapperState {
         );
         if !is_pressed { // 松开分支
             let fired_long = self.long_press_buttons.remove(&button); // 该按钮是否已触发过长按
-            let had_pending = self.pending_long_press.remove(&button).is_some(); // 是否还有未判定的长按
+            let had_pending = self.pending_long_press.remove(&button).is_some(); // 是否还有未判定的长按/长按触发
+            let had_up = self.pending_up_buttons.remove(&button); // 抬起触发：按下时是否只登记未执行
             crate::dbg_log!(
-                "按钮 {:?} 松开 已触发长按={} 有待判定长按={}",
-                button, fired_long, had_pending
+                "按钮 {:?} 松开 已触发长按={} 有待判定长按={} 抬起触发={}",
+                button, fired_long, had_pending, had_up
             );
-            // 配置了长按但未超阈值就松开：此时才执行短按动作（按下记录 + 立即释放 = 一次点按），
+            // 未达阈值就松开（或抬起触发）：此时才执行短按动作（按下记录 + 立即释放 = 一次点按），
             // 这样长按时不会先误触发短按。切层动作在按下时已执行，跳过以免重复切层。
-            if had_pending && !fired_long && !matches!(mapping.action.r#type, ActionType::SwitchLayer | ActionType::SwitchLayerAndKey) {
+            if (had_pending || had_up) && !fired_long && !matches!(mapping.action.r#type, ActionType::SwitchLayer | ActionType::SwitchLayerAndKey) {
                 self.execute_press(button, &mapping.action, &mapping.sub_commands, layer_id, click_layer_only, mapping.suspend_wasd_auto_lock, injector, event_tx, look, wow_exe);
                 // 键盘点按：保持一小段时间再抬起，避免游戏按帧轮询漏掉瞬时按键
                 if mapping.action.r#type == ActionType::KeyboardKey {
@@ -551,19 +557,49 @@ impl MapperState {
                     layer_id: layer_id.to_string(), // 来源层
                     layer_only: mapping.long_press_layer_only, // 长按「只切换层」开关
                     suspend_wasd_auto_lock: mapping.suspend_wasd_auto_lock, // 「临时禁用 WASD 自动锁定」开关
+                    hold_until_release: false, // 配置了长按动作：按长按逻辑决定点按/保持
                 },
             );
             return; // 短按延后到松手时执行
         }
 
-        // 未配置长按：按下立即执行短按动作
-        self.execute_press(button, &mapping.action, &mapping.sub_commands, layer_id, click_layer_only, mapping.suspend_wasd_auto_lock, injector, event_tx, look, wow_exe);
+        // 未配置长按动作：按触发方式决定按下时刻的行为。
+        // 触发方式仅对保持型动作（键盘键 / 鼠标单击）生效，其它动作保持「按下立即执行」。
+        let holdable = matches!(mapping.action.r#type, ActionType::KeyboardKey | ActionType::MouseClick);
+        if mapping.trigger_mode == TriggerMode::Down || !holdable {
+            // 按下触发：按下立即执行并保持到松开
+            self.execute_press(button, &mapping.action, &mapping.sub_commands, layer_id, click_layer_only, mapping.suspend_wasd_auto_lock, injector, event_tx, look, wow_exe);
+        } else if mapping.trigger_mode == TriggerMode::Up {
+            // 抬起触发：按下不注入，松手时点按一次
+            self.pending_up_buttons.insert(button);
+        } else {
+            // 长按按住 / 长按触发：切层动作仍需按下立即生效，其余延后到阈值或松手
+            if matches!(mapping.action.r#type, ActionType::SwitchLayer | ActionType::SwitchLayerAndKey) {
+                self.execute_press(button, &mapping.action, &mapping.sub_commands, layer_id, false, mapping.suspend_wasd_auto_lock, injector, event_tx, look, wow_exe);
+            }
+            let threshold = mapping.long_press_ms.clamp(100, 5000); // 阈值限幅 100~5000ms
+            crate::dbg_log!("触发方式 {:?} 登记 {:?} 阈值={}ms", mapping.trigger_mode, button, threshold);
+            self.pending_long_press.insert(
+                button,
+                PendingLongPress {
+                    started: Instant::now(), // 记录按下时刻
+                    threshold_ms: threshold,
+                    action: mapping.action.clone(), // 未配置长按动作：阈值到达执行短按动作
+                    subs: mapping.sub_commands.clone(), // 短按子命令
+                    layer_id: layer_id.to_string(), // 来源层
+                    layer_only: click_layer_only, // 沿用短按「只切换层」开关
+                    suspend_wasd_auto_lock: mapping.suspend_wasd_auto_lock,
+                    hold_until_release: mapping.trigger_mode == TriggerMode::Hold, // 长按按住：保持到松手
+                },
+            );
+        }
     } // 结束 handle_button 函数
 
     /// 清理某触发源的长按判定状态（长按触发切层后松开、组合切层结束时调用，避免下次按下沿用旧状态）
     pub fn clear_long_state(&mut self, button: TriggerId) {
         self.pending_long_press.remove(&button);
         self.long_press_buttons.remove(&button);
+        self.pending_up_buttons.remove(&button);
     }
 
     /// 长按检查（由轮询线程每个 Tick 调用）：满足阈值的按钮切换为长按动作。    /// 返回本次需要激活的层（长按动作为「切层+按键」时），由 AppCore 交给映射引擎激活。
@@ -616,8 +652,9 @@ impl MapperState {
                 self.execute_press(button, &p.action, &p.subs, &layer, p.layer_only, p.suspend_wasd_auto_lock, injector, event_tx, look, wow_exe); // 执行长按动作
                 // 长按动作是「点按」语义（键盘键 / 鼠标单击）：到阈值立即注入并自动释放，
                 // 不按住保持到按钮松开，否则游戏里会一直处于按下状态
-                if matches!(p.action.r#type, ActionType::KeyboardKey | ActionType::MouseClick) {
-                    // 键盘点按保持一小段时间再抬起，避免游戏按帧轮询漏掉瞬时按键
+                // 「长按按住」模式：保持按下到松手时再释放；其余点按动作在阈值处自动释放。
+                // 键盘点按保持一小段时间再抬起，避免游戏按帧轮询漏掉瞬时按键。
+                if !p.hold_until_release && matches!(p.action.r#type, ActionType::KeyboardKey | ActionType::MouseClick) {
                     if p.action.r#type == ActionType::KeyboardKey {
                         thread::sleep(Duration::from_millis(KEY_TAP_HOLD_MS));
                     }

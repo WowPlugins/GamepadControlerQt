@@ -278,6 +278,50 @@ impl MappedAction {
 } // 结束 impl MappedAction 块
 
 // ---------------------------------------------------------------------
+// TriggerMode —— 按键触发方式
+// ---------------------------------------------------------------------
+/// 单个映射的触发方式（仅对未设置长按动作的键盘/小键盘/鼠标点击生效）：
+/// - Up：抬起触发（默认）——松手时点按一次
+/// - Down：按下触发——按下立刻执行、按住保持、松开释放
+/// - Hold：长按按住——短按松手点按；长按超过阈值后一直按住、松手释放
+/// - Threshold：长按触发——短按松手点按；长按超过阈值立刻点按一次、不用松手
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TriggerMode {
+    Up,        // 抬起触发
+    Down,      // 按下触发
+    Hold,      // 长按按住
+    Threshold, // 长按触发
+}
+
+impl Default for TriggerMode {
+    fn default() -> Self {
+        TriggerMode::Up // 默认：短按松手时点按
+    }
+}
+
+impl TriggerMode {
+    /// 配置文件中使用的字符串
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            TriggerMode::Up => "up",
+            TriggerMode::Down => "down",
+            TriggerMode::Hold => "hold",
+            TriggerMode::Threshold => "threshold",
+        }
+    }
+
+    /// 从配置字符串解析（未知值回退为默认「抬起触发」）
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "up" => TriggerMode::Up,
+            "down" => TriggerMode::Down,
+            "hold" => TriggerMode::Hold,
+            _ => TriggerMode::Threshold,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------
 // KeyMapping —— 单个按键映射
 // ---------------------------------------------------------------------
 // 【Rust 语法】#[derive(...)] 派生宏：实现 Debug / Clone / PartialEq / Eq（字段均为可 Clone 类型，故可自动派生）。
@@ -299,6 +343,8 @@ pub struct KeyMapping {
     pub long_press_subs: Vec<i32>,
     /// 长按判定阈值（毫秒），默认 200
     pub long_press_ms: u32,
+    /// 触发方式（仅对未设置长按动作的键盘/小键盘/鼠标点击生效）
+    pub trigger_mode: TriggerMode,
     /// 状态条件：满足后才执行本次映射（为空表示无约束，始终生效）
     pub state_conditions: Vec<StateCond>,
     /// 多条状态条件的组合方式
@@ -323,6 +369,7 @@ impl Default for KeyMapping {
             long_press: None,
             long_press_subs: Vec::new(),
             long_press_ms: KeyMapping::DEFAULT_LONG_PRESS_MS,
+            trigger_mode: TriggerMode::default(),
             state_conditions: Vec::new(),
             state_logic: StateLogic::Or,
             long_state_conditions: Vec::new(),
@@ -349,6 +396,7 @@ impl KeyMapping {
             long_press: None,
             long_press_subs: Vec::new(),
             long_press_ms: Self::DEFAULT_LONG_PRESS_MS,
+            trigger_mode: TriggerMode::default(),
             state_conditions: Vec::new(),
             state_logic: StateLogic::Or,
             long_state_conditions: Vec::new(),

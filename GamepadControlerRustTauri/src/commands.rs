@@ -8,7 +8,7 @@
 // 【Rust 语法】use 导入：crate:: 表示从本 crate 根开始定位；::* 通配导入模块全部公开项；花括号内为多个具名项
 use crate::core::config_manager; // 导入配置管理模块（保存 / 加载 / 重置）
 use crate::core::input_types::*; // 通配导入手柄输入类型：按钮枚举与显示名转换函数
-use crate::core::mapping_types::{ActionType, ComboSwitch, KeyMapping, KeyboardRule, MappedAction, StateCond, StateLogic}; // 导入映射动作类型、组合切层、按键映射、键盘规则结构体、状态条件
+use crate::core::mapping_types::{ActionType, ComboSwitch, KeyMapping, KeyboardRule, MappedAction, StateCond, StateLogic, TriggerMode}; // 导入映射动作类型、组合切层、按键映射、键盘规则结构体、状态条件、触发方式
 use crate::AppState; // 导入主程序定义的全局共享状态结构体
 use serde::{Deserialize, Serialize}; // serde 序列化框架：派生 trait 的基础（JSON 与结构体互转）
 use std::sync::atomic::Ordering; // 原子操作的内存序（用于原子标志的读写）
@@ -169,6 +169,7 @@ pub struct MappingView { // 单个按键映射的展示视图
     layer_name: Option<String>, // 目标层名称（切换层动作时使用）
     long_press: Option<ActionView>, // 长按动作（None 表示未配置长按）
     long_press_ms: u32, // 长按判定阈值（毫秒）
+    trigger_mode: String, // 触发方式（up / down / hold / threshold）
     state_conditions: Vec<StateCondView>, // 状态条件列表
     state_logic: String, // 条件组合方式（or / and）
     long_state_conditions: Vec<StateCondView>, // 长按动作的状态条件列表
@@ -200,6 +201,7 @@ impl MappingView {
             layer_name: None, // 无目标层名称
             long_press: None, // 无长按动作
             long_press_ms: KeyMapping::DEFAULT_LONG_PRESS_MS, // 长按阈值取默认值
+            trigger_mode: "up".into(), // 触发方式默认「抬起触发」
             state_conditions: Vec::new(), // 无条件
             state_logic: "or".into(), // 默认逻辑或
             long_state_conditions: Vec::new(), // 长按无条件
@@ -1200,6 +1202,7 @@ pub fn get_mapping(state: State<'_, AppState>, layer_id: String, button: String)
             layer_name: m.action.layer_name.clone(), // 目标层名称（切换层动作时使用）
             long_press: m.long_press.as_ref().map(|lp| action_view(lp, &m.long_press_subs)), // 长按动作视图
             long_press_ms: m.long_press_ms, // 长按阈值
+            trigger_mode: m.trigger_mode.as_str().to_string(), // 触发方式
             state_conditions: m
                 .state_conditions
                 .iter()
@@ -1356,6 +1359,26 @@ pub fn set_long_press_ms(state: State<'_, AppState>, layer_id: String, button: S
         }
     }
 } // 函数结束
+
+// 设置按键触发方式（仅对未设置长按动作的键盘/小键盘/鼠标点击生效）
+#[tauri::command]
+pub fn set_trigger_mode(state: State<'_, AppState>, layer_id: String, button: String, mode: String) {
+    let Some(b) = controller_button_from_name(&button) else {
+        return; // 按钮名无效
+    };
+    let trigger = TriggerMode::from_str(&mode);
+    let mut core = state.shared.core.lock().unwrap();
+    if let Some(layer) = find_layer_mut(&mut core.steam.profile, &layer_id) {
+        // 按键尚未配置映射时先建立占位（空动作不注入任何键），避免触发方式无处保存
+        if !layer.button_mappings.contains_key(&b) {
+            layer.button_mappings.insert(b, KeyMapping::new(MappedAction::mouse_move()));
+        }
+        if let Some(m) = layer.button_mappings.get_mut(&b) {
+            m.trigger_mode = trigger;
+            core.profile_rev += 1;
+        }
+    }
+}
 
 // 切换长按动作的子命令（仅长按已配置时有效）
 #[tauri::command]

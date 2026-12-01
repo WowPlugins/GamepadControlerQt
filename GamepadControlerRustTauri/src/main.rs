@@ -154,6 +154,7 @@ fn main() { // 程序主入口
             commands::set_combo_switch, // 配置双键组合激活
             commands::change_layer_trigger_button, // 改变层的激活按钮
             commands::set_long_press, // 配置长按动作
+            commands::set_trigger_mode, // 配置按键触发方式
             commands::set_state_conditions, // 配置映射的状态条件
             commands::set_state_read_enabled, // 开关角色状态读取
             commands::set_state_read_interval, // 设置状态读取周期

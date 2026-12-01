@@ -556,6 +556,8 @@ fn mapping_to_json(mapping: &KeyMapping) -> Value {
         "longPress": mapping.long_press.as_ref().map(|a| action_to_json(a)),
         "longPressSubCommands": mapping.long_press_subs,
         "longPressMs": mapping.long_press_ms,
+        // 触发方式（up / down / hold / threshold），仅对未设置长按动作的键盘/小键盘/鼠标点击生效
+        "triggerMode": mapping.trigger_mode.as_str(),
         // 状态宏「临时禁用 WASD 自动锁定」开关（默认打开）
         "suspendWasdAutoLock": mapping.suspend_wasd_auto_lock,
         // 状态条件（为空时不写，保持旧配置简洁）
@@ -621,6 +623,10 @@ fn parse_mapping(obj: &Value) -> Option<KeyMapping> {
         .and_then(|v| v.as_i64())
         .map(|v| v.clamp(100, 5000) as u32)
         .unwrap_or(KeyMapping::DEFAULT_LONG_PRESS_MS);
+    // 触发方式：缺省为「抬起触发」（短按松手时点按）
+    let trigger_mode = TriggerMode::from_str(
+        obj.get("triggerMode").and_then(|v| v.as_str()).unwrap_or("up"),
+    );
     // 状态条件：可选数组，每项为 { stateId, expected }
     let mut conditions: Vec<StateCond> = Vec::new();
     if let Some(Value::Array(arr)) = obj.get("stateConditions") {
@@ -678,6 +684,7 @@ fn parse_mapping(obj: &Value) -> Option<KeyMapping> {
         long_press,
         long_press_subs: long_subs,
         long_press_ms,
+        trigger_mode,
         state_conditions: conditions,
         state_logic,
         long_state_conditions: long_conditions,

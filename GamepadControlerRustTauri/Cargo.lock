@@ -911,7 +911,7 @@ dependencies = [
 
 [[package]]
 name = "gamepad_controler_tauri"
-version = "0.0.124"
+version = "0.0.128"
 dependencies = [
  "log",
  "serde",

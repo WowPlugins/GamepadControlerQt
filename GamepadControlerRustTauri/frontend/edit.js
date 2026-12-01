@@ -96,6 +96,15 @@ const STATE_OPTIONS = [
 // 「切层+按键」可用于长按——超阈值后才切层并按下组合键；「未设置」用于取消长按）
 const LONG_PRESS_KINDS = KINDS.filter(([k]) => k === 'none' || (k !== 'switchlayer' && k !== 'statemacro'));
 
+// TRIGGER_MODES：触发方式列表，[后端值, 中文显示名, 说明]
+// 仅对「未设置长按动作」的键盘/小键盘/鼠标点击生效
+const TRIGGER_MODES = [
+  ['up', '抬起触发', '松手时点按一次'],
+  ['down', '按下触发', '按下立刻执行、按住保持、松开释放'],
+  ['hold', '长按按住', '短按松手点按；长按超过阈值后一直按住、松手释放'],
+  ['threshold', '长按触发', '短按松手点按；长按超过阈值立刻点按一次、不用松手'],
+];
+
 // MOUSE_BUTTONS：可映射的鼠标按键列表，[枚举名, 中文显示名]
 const MOUSE_BUTTONS = [
   ['LEFT', '鼠标左键'], // 左键
@@ -134,6 +143,7 @@ let editLayerId = decodeURIComponent(location.hash.replace(/^#/, '')) || 'Common
 let selectedButton = 'A'; // 当前选中的手柄按键
 let editKind = 'none'; // 当前选中的动作类型（无映射时为"未设置"）
 let editLongKind = null; // 当前选中的长按动作类型（null = 未配置长按）
+let currentTriggerMode = 'up'; // 当前按键的触发方式（up / down / hold / threshold，默认抬起触发）
 let currentLongPressMs = 200; // 当前按键的长按判定阈值（毫秒，用于加减按钮）
 let prevEdit = null; // 上一次渲染内容对比串，避免重复渲染
 let prevSelectKey = null; // 上一次「激活按钮」下拉框内容指纹，避免重建 DOM 把展开中的下拉框重置
@@ -157,6 +167,7 @@ function syncSelectedKind() {
   return invoke('get_mapping', { layerId: editLayerId, button: selectedButton }).then((map) => {
     editKind = map.has_mapping && !map.placeholder ? map.kind : 'none'; // 空动作占位（仅长按）按未设置显示
     editLongKind = map.long_press ? map.long_press.kind : null; // 同步长按动作类型
+    currentTriggerMode = map.trigger_mode || 'up'; // 同步触发方式
     prevEdit = null; // 强制下一轮重新渲染
   });
 }
@@ -305,6 +316,7 @@ function renderEdit(info, map) {
 
   renderStateConditions(map); // 渲染短按状态条件配置区
   renderLongStateConditions(map); // 渲染长按状态条件配置区
+  renderTrigger(map); // 渲染触发方式配置区
   renderLongPress(info, map); // 渲染长按动作配置区（需求2）
   renderComboSwitch(info); // 渲染双键组合激活配置区
 }
@@ -378,6 +390,21 @@ function cycleCondition(conds, logic, stateId, longPress) {
   prevEdit = null; // 强制下一轮重新渲染
 }
 
+// renderTrigger：渲染「触发方式」配置区（仅对未设置长按动作的键盘/鼠标点击生效）
+function renderTrigger(map) {
+  currentTriggerMode = map.trigger_mode || 'up'; // 同步触发方式
+  const lp = !!map.long_press; // 是否配置了长按动作（配置后触发方式不生效）
+  $('edit-trigger-kinds').innerHTML = TRIGGER_MODES.map(([k, label, tip]) =>
+    '<div class="chip' + (k === currentTriggerMode ? ' active' : '') + '" ' + // 当前方式高亮
+    'data-tip="' + esc(tip) + '" ' + // 悬停说明
+    'onclick="App.setTriggerMode(' + q(k) + ')">' + label + '</div>' // 点击切换触发方式
+  ).join('');
+  const cur = TRIGGER_MODES.find(([k]) => k === currentTriggerMode) || TRIGGER_MODES[0]; // 当前方式说明
+  $('edit-trigger-tip').textContent = lp
+    ? '已配置长按动作：触发方式不生效，短按为松开点按、长按为阈值触发。'
+    : cur[2];
+}
+
 // renderLongPress：渲染「长按动作」配置区（按键没有短按动作时也可直接配置长按）
 function renderLongPress(info, map) {
   const lp = map.long_press || null; // 已配置的长按动作（ActionView）或 null
@@ -388,7 +415,7 @@ function renderLongPress(info, map) {
   if (!showLongState) $('edit-long-state-logic').style.display = 'none';
   $('edit-long-subs-label').style.display = 'none'; // 先隐藏，下面按条件显示
   $('edit-long-subs').style.display = 'none';
-  $('edit-long-ms-row').style.display = lp ? '' : 'none'; // 阈值行仅在已配置长按时显示
+  $('edit-long-ms-row').style.display = (lp || currentTriggerMode === 'hold' || currentTriggerMode === 'threshold') ? '' : 'none'; // 阈值行：配置长按动作，或触发方式为长按类时显示
   $('edit-long-clear').style.display = lp ? '' : 'none'; // 取消长按按钮仅在已配置长按时显示
 
   // 长按动作类型 chips（data-tip 提供悬浮说明）
@@ -588,6 +615,11 @@ const App = {
     });
   },
   // ---- 长按动作（需求2） ----
+  setTriggerMode(mode) { // 切换触发方式
+    currentTriggerMode = mode; // 更新前端状态
+    invoke('set_trigger_mode', { layerId: editLayerId, button: selectedButton, mode: mode }); // 提交到后端
+    prevEdit = null; // 强制重新渲染
+  },
   setLongKind(k) { // 切换长按动作类型
     if (k === 'none') { // 未设置：取消长按动作
       editLongKind = null; // 清空本地长按类型

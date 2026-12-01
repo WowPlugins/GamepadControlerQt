@@ -719,6 +719,7 @@ body::before {
   background: rgba(255, 255, 255, 0.02); /* 极淡底色，区分分区 */
 }
 .edit-section.click-section { border-left: 3px solid #7fc9c4; } /* 短按区：青色左边线 */
+.edit-section.trigger-section { border-left: 3px solid #7fc9c4; } /* 触发方式区：青色左边线（短按相关） */
 .edit-section.long-section { border-left: 3px solid #f0a34a; } /* 长按区：橙色左边线 */
 .edit-section.state-section,
 .edit-section.fallback-section { border-left: 3px solid #5a606a; } /* 其它区：灰色左边线 */
