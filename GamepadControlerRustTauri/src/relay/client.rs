@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use socket2::{SockRef, TcpKeepalive};
-use tokio::io::copy_bidirectional;
+use tokio::io::{copy_bidirectional, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, RwLock};
 use tokio::task::{JoinHandle, JoinSet};
@@ -306,6 +306,11 @@ async fn handle_conn(
     set_keepalive(&outbound, cfg.keepalive);
     let _ = outbound.set_nodelay(true);
 
+    // 服务端启用配对码时必须先完成握手，通过后才允许转发游戏流量
+    if let Err(e) = pair_handshake(&mut outbound, &cfg.pair_code).await {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, e));
+    }
+
     log.info(format!("{peer} 已连接 -> {addr}"));
     let (up, down) = copy_bidirectional(&mut inbound, &mut outbound).await?;
     log.info(format!("{peer} 断开（上行 {up} B，下行 {down} B）"));
@@ -398,7 +403,11 @@ async fn resolve_one(target: &str) -> io::Result<SocketAddr> {
 }
 
 /// 「测试连接」：只解析并尝试建立一次 TCP 连接，不启动监听
-pub async fn test_target(target: &str, connect_timeout: u64) -> Result<String, String> {
+pub async fn test_target(
+    target: &str,
+    pair_code: &str,
+    connect_timeout: u64,
+) -> Result<String, String> {
     let addr = resolve_one(target)
         .await
         .map_err(|e| format!("解析 {target} 失败: {e}"))?;
@@ -409,11 +418,113 @@ pub async fn test_target(target: &str, connect_timeout: u64) -> Result<String, S
     )
     .await
     {
-        Ok(Ok(_)) => Ok(format!(
-            "{target} -> {addr} 连接成功（{} ms）",
-            start.elapsed().as_millis()
-        )),
+        Ok(Ok(mut stream)) => {
+            let pair_note = match pair_handshake(&mut stream, pair_code).await {
+                Ok(()) if pair_code.trim().is_empty() => "",
+                Ok(()) => "，配对成功",
+                Err(e) => return Err(format!("{target} -> {addr} {e}")),
+            };
+            Ok(format!(
+                "{target} -> {addr} 连接成功{pair_note}（{} ms）",
+                start.elapsed().as_millis()
+            ))
+        }
         Ok(Err(e)) => Err(format!("{target} -> {addr} 连接失败: {e}")),
         Err(_) => Err(format!("{target} -> {addr} 连接超时")),
     }
+}
+
+/// 服务端等待配对响应的最长时间（秒），与 rust-relay 保持一致
+const PAIR_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// 与服务端完成配对码挑战响应握手。
+///
+/// 协议（见 rust-relay README）：
+///   服务端 → `CHALLENGE <16字节随机数 hex>\n`
+///   客户端 → `<HMAC-SHA256(配对码, 随机数) 的 hex>\n`
+///   服务端 → `OK\n` 通过并开始转发 / `ERR\n` 拒绝并断开
+/// 配对码本身不上网；配对码为空时跳过握手（服务端未启用校验）。
+async fn pair_handshake(stream: &mut TcpStream, code: &str) -> Result<(), String> {
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+
+    let code = code.trim();
+    if code.is_empty() {
+        return Ok(());
+    }
+
+    timeout(PAIR_TIMEOUT, async {
+        // 1) 读取服务端挑战
+        let challenge = read_pair_line(stream, 64).await?;
+        let nonce_hex = challenge.strip_prefix("CHALLENGE ").ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("配对挑战格式异常: {challenge}"),
+            )
+        })?;
+        let nonce = hex::decode(nonce_hex.trim()).map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("挑战随机数解码失败: {e}"),
+            )
+        })?;
+        if nonce.len() != 16 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "挑战随机数长度异常",
+            ));
+        }
+
+        // 2) HMAC-SHA256(配对码, 随机数) → hex + 换行
+        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(code.as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "配对码不能为空"))?;
+        mac.update(&nonce);
+        let reply = format!("{}\n", hex::encode(mac.finalize().into_bytes()));
+        stream.write_all(reply.as_bytes()).await?;
+        stream.flush().await?;
+
+        // 3) 读取 OK / ERR
+        let resp = read_pair_line(stream, 16).await?;
+        match resp.trim() {
+            "OK" => Ok(()),
+            "ERR" => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "配对码错误，服务器拒绝连接",
+            )),
+            other => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("配对响应异常: {other}"),
+            )),
+        }
+    })
+    .await
+    .map_err(|_| "等待配对响应超时（5 秒）".to_string())?
+    .map_err(|e| e.to_string())
+}
+
+/// 逐字节读取一行（不含换行符），避免预读后续业务数据
+async fn read_pair_line(stream: &mut TcpStream, max_len: usize) -> io::Result<String> {
+    let mut buf = Vec::with_capacity(32);
+    let mut byte = [0u8; 1];
+    loop {
+        if stream.read(&mut byte).await? == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "服务端在配对阶段断开连接",
+            ));
+        }
+        if byte[0] == b'\n' {
+            break;
+        }
+        if byte[0] != b'\r' {
+            buf.push(byte[0]);
+        }
+        if buf.len() >= max_len {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "配对响应过长",
+            ));
+        }
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
 }

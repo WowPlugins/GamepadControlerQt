@@ -23,6 +23,11 @@
         </div>
         <div class="faint" style="padding: 0 8px; margin-top: -2px;">只填域名或 IP，不要带端口和方括号</div>
         <div class="slider-row">
+          <div class="slider-label">配对码</div>
+          <input id="relay-pair" class="rename-input" placeholder="留空 = 服务器未启用" autocomplete="off">
+        </div>
+        <div class="faint" style="padding: 0 8px; margin-top: -2px;">需与服务器 rust-relay.toml 的 pair_code 一致</div>
+        <div class="slider-row">
           <div class="slider-label">认证端口</div>
           <input id="relay-auth-port" class="rename-input relay-num" type="number" min="1" max="65535">
         </div>

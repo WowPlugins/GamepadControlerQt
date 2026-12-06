@@ -56,7 +56,7 @@ pub async fn relay_test(config: RelayConfig) -> Result<Vec<String>, String> {
     let routes = config.routes()?;
     let mut lines = Vec::new();
     for (_, target) in routes {
-        lines.push(test_target(&target, config.connect_timeout).await?);
+        lines.push(test_target(&target, &config.pair_code, config.connect_timeout).await?);
     }
     Ok(lines)
 }

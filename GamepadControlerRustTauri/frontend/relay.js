@@ -55,6 +55,7 @@ function flash(btn, text) {
 // ---------------------------------------------------------------
 function fillConfig(cfg) {
   $('relay-server').value = cfg.server || '';
+  $('relay-pair').value = cfg.pair_code || '';
   $('relay-auth-port').value = cfg.auth_port;
   $('relay-world-port').value = cfg.world_port;
   $('relay-dns-ttl').value = cfg.dns_ttl;
@@ -74,6 +75,7 @@ function collectConfig() {
   return {
     auto_start: $('relay-auto').checked,
     server: $('relay-server').value.trim(),
+    pair_code: $('relay-pair').value.trim(),
     auth_port: num('relay-auth-port', 0),
     world_port: num('relay-world-port', 0),
     dns_ttl: num('relay-dns-ttl', 0),

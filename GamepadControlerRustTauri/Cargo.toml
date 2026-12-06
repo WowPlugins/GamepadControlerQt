@@ -1,6 +1,6 @@
 [package]
 name = "gamepad_controler_tauri"
-version = "0.0.129"
+version = "0.0.131"
 edition = "2021"
 
 # Windows 原生手柄 -> 键鼠映射器（Tauri GUI 版）
@@ -45,6 +45,10 @@ log = "0.4"
 tokio = { version = "1", features = ["rt", "net", "io-util", "time", "sync", "macros"] }
 # TCP keepalive 设置
 socket2 = { version = "0.5", features = ["all"] }
+# 中转配对码挑战响应：HMAC-SHA256(配对码, 服务端随机数)
+hmac = "0.12"
+sha2 = "0.10"
+hex = "0.4"
 
 [profile.release]
 opt-level = 3
