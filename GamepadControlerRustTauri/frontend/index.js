@@ -54,6 +54,9 @@ let stateReadEnabled = false;  // 是否启用角色状态读取（来自后端�
 let stateReadInterval = 50;    // 状态读取周期（毫秒）
 let stateBits = 0;             // 当前 10 个状态位图（bit0..bit9）
 let debugLogEnabled = false;   // 调试日志开关（来自后端设置）
+let relayRunning = false;      // 服务器中转是否运行中
+let relayBusy = false;         // 中转启停请求是否进行中（防重复点击）
+let relayPolling = false;      // 中转状态轮询重入锁
 let pendingDeleteLayer = null; // 待确认删除的层 id（二次确认弹窗用）
 
 let prevMain = null;           // 上一次渲染的快照 JSON 串，用于对比避免重复渲染
@@ -78,6 +81,8 @@ async function tick() {
   ticking = false; // 轮询结束，解除锁
 }
 setInterval(tick, 50); // 每 50ms 轮询一次后端
+setInterval(refreshRelay, 500); // 每 500ms 刷新服务器中转状态行
+refreshRelay(); // 首帧立即拉取一次中转状态
 
 // ---------------------------------------------------------------------
 // 主视图渲染
@@ -290,6 +295,84 @@ function openLogWindow() {
   });
 }
 
+// openRelayWindow：打开「服务器中转」独立窗口（不存在则新建，已存在则复用聚焦）
+function openRelayWindow() {
+  WebviewWindow.getByLabel('relay-win').then((existing) => { // 异步查找中转窗口
+    if (existing) { // 已存在 → 复用
+      existing.show(); // 显示窗口
+      existing.setFocus(); // 置顶聚焦
+      return;
+    }
+    const win = new WebviewWindow('relay-win', { // 创建中转窗口
+      url: 'relay.html',  // 加载中转设置页面
+      title: '服务器中转', // 窗口标题
+      width: 880,         // 窗口宽度
+      height: 640,        // 窗口高度
+      minWidth: 720,      // 最小宽度
+      minHeight: 520,     // 最小高度
+      center: true,       // 创建后居中
+      backgroundColor: '#26282c', // 窗口背景色（避免打开瞬间白屏闪动）
+      visible: false,     // 首帧渲染完成后再由 relay.js 显示
+    });
+    win.once('tauri://error', (e) => console.error('中转窗口创建失败:', e));
+  });
+}
+
+// refreshRelay：刷新主界面「服务器中转」状态行
+async function refreshRelay() {
+  if (relayPolling) return; // 上一次还没返回则跳过
+  relayPolling = true;
+  try {
+    const st = await invoke('relay_get_status');
+    relayRunning = !!st.running;
+    const stateEl = $('relay-state');
+    const serverEl = $('relay-server');
+    const btn = $('btn-relay-start');
+    if (stateEl) {
+      stateEl.textContent = st.running
+        ? ('运行中 · ' + st.active_conns + ' 连接')
+        : (st.last_error ? '异常：' + st.last_error : '已停止');
+      stateEl.title = st.last_error || '';
+    }
+    if (serverEl) serverEl.textContent = st.server ? ('服务器: ' + st.server) : '未配置服务器';
+    if (btn) {
+      btn.textContent = st.running ? '停止' : '启动';
+      btn.className = 'btn' + (st.running ? ' active' : '');
+    }
+  } catch (e) {
+    console.error('relay_get_status:', e);
+  }
+  relayPolling = false;
+}
+
+// toggleRelay：主界面「启动 / 停止」按钮
+async function toggleRelay() {
+  if (relayBusy) return;
+  relayBusy = true;
+  const btn = $('btn-relay-start');
+  if (btn) btn.disabled = true;
+  try {
+    if (relayRunning) {
+      await invoke('relay_stop');
+    } else {
+      const cfg = await invoke('relay_get_config');
+      if (!cfg.server) { // 未配置服务器时直接打开设置窗口
+        openRelayWindow();
+        return;
+      }
+      await invoke('relay_start');
+    }
+  } catch (e) {
+    const stateEl = $('relay-state');
+    if (stateEl) { stateEl.textContent = '启动失败'; stateEl.title = String(e); }
+    console.error('relay toggle:', e);
+  } finally {
+    relayBusy = false;
+    if (btn) btn.disabled = false;
+    refreshRelay();
+  }
+}
+
 // prewarmWindows：应用启动后预创建并加载编辑层 / 使用说明窗口（保持隐藏）。
 // 用户点击时 WebView2 已加载完毕，可瞬间显示，避免首次打开等待窗口加载。
 function prewarmWindows() {
@@ -432,6 +515,7 @@ const App = {
   openEdit(id) { openEditWindow(id); }, // 打开指定层的编辑窗口
   openHelp() { openHelpWindow(); }, // 打开使用说明窗口
   openKeymacro() { openKeymacroWindow(); }, // 打开物理键盘映射窗口
+  openRelay() { openRelayWindow(); }, // 打开服务器中转窗口
 
   // ---- 操作层增删 ----
   addLayer() { // 新增操作层并打开其编辑窗口
@@ -484,6 +568,8 @@ $('btn-overlay').addEventListener('click', () => App.toggleOverlay()); // 显示
 $('btn-help').addEventListener('click', () => App.openHelp()); // 打开使用说明
 $('btn-keymacro').addEventListener('click', () => App.openKeymacro()); // 打开物理键盘映射
 $('btn-open-log').addEventListener('click', () => App.openLog()); // 打开调试日志窗口
+$('btn-relay').addEventListener('click', () => App.openRelay()); // 打开服务器中转窗口
+$('btn-relay-start').addEventListener('click', toggleRelay); // 启动 / 停止中转
 $('btn-wow').addEventListener('click', () => App.pickWow()); // 浏览选择目标游戏 exe
 $('wow-exe-select').addEventListener('change', (e) => App.selectWow(e.target.value)); // 从历史记录选择目标 exe
 $('btn-quit').addEventListener('click', () => App.quit()); // 退出程序

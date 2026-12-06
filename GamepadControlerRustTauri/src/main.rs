@@ -17,6 +17,7 @@
 // 【Rust 语法】mod 声明子模块：Rust 会在同目录自动查找对应文件（commands.rs / core 目录 / ui 目录）
 mod commands; // 声明 Tauri IPC 命令模块（对应 commands.rs）
 mod core; // 声明核心模块（映射引擎、配置管理、输入类型）
+mod relay; // 声明服务器中转模块（内嵌 rust-relay client）
 mod ui; // 声明 UI 模块（共享状态 AppShared 等）
 
 // 【Rust 语法】use 导入：把外部 crate / 标准库的类型引入当前作用域，简化调用路径；花括号内为多个项
@@ -115,6 +116,9 @@ fn main() { // 程序主入口
     } // 作用域块结束
 
     // ---- 2. 启动 Tauri ----
+    // 服务器中转管理器：注入 Tauri State，setup 中按配置决定是否自动启动
+    let relay_mgr = Arc::new(relay::RelayManager::new());
+    let relay_for_setup = Arc::clone(&relay_mgr);
     // 【Rust 语法】方法链：Builder::default() 构造默认构建器，后续逐方法配置
     tauri::Builder::default() // 创建 Tauri 应用构建器
         // 【Rust 语法】.manage()：把 AppState 实例注入 Tauri 状态管理，命令中可用 State<AppState> 获取
@@ -122,6 +126,7 @@ fn main() { // 程序主入口
             shared, // 字段简写：等价于 shared: shared，把共享状态移入
             overlay_visible: Arc::new(AtomicBool::new(true)), // 原子布尔初始化为 true（程序启动默认显示悬浮窗）
         }) // AppState 结构体字面量结束
+        .manage(relay_mgr) // 注入中转管理器
         // 【Rust 语法】属性宏 tauri::generate_handler!：把命令函数列表编译为前端 invoke 的分发器
         .invoke_handler(tauri::generate_handler![ // 注册所有前端可调用的 IPC 命令
             commands::get_snapshot, // 主窗口整体快照
@@ -179,9 +184,17 @@ fn main() { // 程序主入口
             commands::toggle_keyboard_rule_sub, // 切换规则子命令
             commands::set_keyboard_rule_state_conditions, // 设置规则状态条件
             commands::set_keyboard_rule_suspend_wasd_lock, // 状态宏：临时禁用 WASD 自动锁定开关
+            // 服务器中转（内嵌 rust-relay client）
+            relay::commands::relay_get_config, // 读取中转配置
+            relay::commands::relay_save_config, // 保存中转配置
+            relay::commands::relay_start, // 启动中转
+            relay::commands::relay_stop, // 停止中转
+            relay::commands::relay_get_status, // 读取中转状态
+            relay::commands::relay_get_logs, // 增量读取中转日志
+            relay::commands::relay_test, // 测试连接
         ]) // 命令数组宏结束
         // 【Rust 语法】闭包：|app| 为参数列表；在应用初始化完成后、运行前回调，用于创建额外窗口
-        .setup(|app| { 
+        .setup(move |app| { 
             // setup 钩子：创建悬浮窗
             // 悬浮窗：无边框透明置顶小窗，启动默认显示；前端 overlay.html 负责渲染（圆角由 CSS 实现）
             let _overlay = tauri::WebviewWindowBuilder::new( // 创建 Webview 窗口构建器（句柄无需使用，前缀 _ 避免未用警告）
@@ -199,6 +212,16 @@ fn main() { // 程序主入口
             .visible(true) // 启动默认显示，由 toggle_overlay 控制显隐
             // 【Rust 语法】? 错误传播：Result 为 Ok 则取值，Err 则从 setup 闭包提前返回该错误
             .build()?; // 构建窗口，失败则 ? 传播错误
+
+            // 按 relay.json 的 auto_start 决定是否随程序自动开启服务器中转
+            let relay_mgr = Arc::clone(&relay_for_setup);
+            tauri::async_runtime::spawn(async move {
+                let cfg = relay::RelayConfig::load();
+                if cfg.auto_start && !cfg.server.trim().is_empty() {
+                    let _ = relay_mgr.start_with_config(cfg).await;
+                }
+            });
+
             Ok(()) // 【Rust 语法】Ok 包装单元类型 ()：表示 setup 处理成功
         }) // setup 闭包结束
         // 【Rust 语法】generate_context! 宏：编译期生成应用上下文（含前端资源）；expect 在 Err 时 panic 并打印信息
@@ -215,6 +238,8 @@ fn main() { // 程序主入口
                 }
                 tauri::RunEvent::Exit => { // 应用退出前：停止映射释放全部注入（防止卡键）+ 自动保存配置文件
                     let state = app_handle.state::<AppState>(); // 从应用句柄取回 manage 注入的 AppState
+                    let relay = app_handle.state::<Arc<relay::RelayManager>>(); // 取回中转管理器
+                    relay.stop(); // 同步停止中转，释放 3724/8085 监听
                     state.shared.stop_mapping(); // 释放所有按键注入，防止卡键
                     // 【Rust 语法】块表达式：块内最后一行作为值赋给 profile
                     let profile = { // 取当前配置快照

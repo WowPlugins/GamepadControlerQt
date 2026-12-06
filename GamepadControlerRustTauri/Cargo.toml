@@ -1,6 +1,6 @@
 [package]
 name = "gamepad_controler_tauri"
-version = "0.0.128"
+version = "0.0.129"
 edition = "2021"
 
 # Windows 原生手柄 -> 键鼠映射器（Tauri GUI 版）
@@ -39,6 +39,12 @@ serde_json = "1"
 
 # 日志
 log = "0.4"
+
+# 内嵌服务器中转（client）：异步 TCP 监听 / DNS 解析 / 双向转发
+# 复用 Tauri 自带的 tokio 运行时，不单独起 runtime 线程
+tokio = { version = "1", features = ["rt", "net", "io-util", "time", "sync", "macros"] }
+# TCP keepalive 设置
+socket2 = { version = "0.5", features = ["all"] }
 
 [profile.release]
 opt-level = 3

@@ -52,6 +52,14 @@
           <button class="btn" id="btn-wow">浏览…</button> <!-- 打开系统文件选择对话框 -->
         </div>
         <div id="wow-exe-current" class="faint"></div> <!-- 当前目标 exe 路径（动态刷新） -->
+        <div class="dim">服务器中转（IPv6）</div> <!-- 服务器中转区标题 -->
+        <div class="slider-row"> <!-- 中转状态行 -->
+          <div class="slider-label">中转状态</div> <!-- 名称 -->
+          <div id="relay-state" class="slider-val relay-state">已停止</div> <!-- 运行状态 / 连接数（index.js 每 500ms 刷新） -->
+          <button class="btn" id="btn-relay-start">启动</button> <!-- 启动 / 停止中转 -->
+          <button class="btn" id="btn-relay">设置…</button> <!-- 打开独立「服务器中转」窗口 -->
+        </div>
+        <div id="relay-server" class="faint">未配置服务器</div> <!-- 当前服务器域名 -->
         <div class="dim">角色状态（WoW 插件 SLState）</div> <!-- 角色状态区标题 -->
         <div class="slider-row"> <!-- 状态读取开关行 -->
           <div class="slider-label">状态读取</div> <!-- 名称 -->

@@ -783,6 +783,23 @@ body::before {
 }
 .log-status { cursor: default; } /* 状态 chip 不可点击 */
 
+/* ---- 服务器中转 ---- */
+.relay-state {
+  width: auto; /* 覆盖固定数值宽度 */
+  flex: 1; /* 占满剩余宽度 */
+  min-width: 0; /* 允许收缩 */
+  text-align: left; /* 左对齐 */
+  white-space: nowrap; /* 单行显示 */
+  overflow: hidden; /* 超长裁剪 */
+  text-overflow: ellipsis; /* 省略号 */
+}
+.relay-num {
+  flex: 0 0 96px; /* 固定宽度，不参与拉伸 */
+  width: 96px; /* 与 flex-basis 保持一致 */
+  text-align: center; /* 数字居中 */
+}
+.btn:disabled { opacity: 0.45; cursor: default; } /* 禁用按钮弱化 */
+
 /* ---- 物理键盘映射视图 ---- */
 .kb-combo {
   flex: 1; /* 占满剩余宽度 */
